@@ -110,11 +110,26 @@ Do not label this a full Darling runtime until those gates pass. Exit `20` means
 
 On 2026-11-29, `/sbin/launchd` was started as the Darling init process for a
 bounded 20-second WSL1 trace. It reached `launchd_runtime_init`/`jobmgr_init`,
-issued Mach RPC and filesystem activity, and remained alive. The trace showed
-no `socketpair` (Linux syscall 53), `clone` (56), `fork` (57), `vfork` (58), or
-`clone3` (435) from the launchd guest process, and no child `launchctl` or
-`shellspawn` process. This confirms that merely implementing more fork/socket
-syscalls is not the current fix: launchd has not reached its spawn path.
+issued Mach RPC and filesystem activity, and remained alive. The Linux
+`BW64_SYSTRACE` contains no Linux `socketpair` (syscall 53), `clone` (56),
+`fork` (57), `vfork` (58), or `clone3` (435) issued by the launchd guest
+process. That observation alone does **not** rule out Darling's Darwin/BSD
+`socketpair` or process-creation path: those APIs can be handled through
+`darlingserver` RPC instead of Linux syscalls. In the separate Darling-server
+call log, PID 26's observed calls are startup, path/identity, thread/task/host
+traps, and Mach-message operations; no child `launchctl` or `shellspawn` was
+observed. This narrows the next trace to Darling's BSD syscall/RPC dispatch
+and launchd's job-dispatch decisions; it does not yet establish why the job
+was not spawned.
+
+The saved Linux trace contains 4,803 syscall entries for launchd PID 26/TID 27
+across 40 syscall names; 4,087 are `lstat`. The accompanying path trace records
+repeated metadata lookups below `/usr/libexec/darling/home/runner/work/darling/`
+as well as ordinary system paths. This is a concrete filesystem-resolution
+lead to inspect, not evidence that those lookups caused the missing child.
+The next probe should correlate each lookup's path and result with launchd's
+job-dispatch decision and separately log Darwin `socketpair`/`fork` entry and
+return values.
 
 The source-level expected path is explicit in the Darling checkout pinned for
 this investigation: [`launchd.c` calls `jobmgr_init`](https://github.com/darlinghq/darling/blob/e8de6ebf4d201b94e6a6188a958ce4beccc90399/src/launchd/src/launchd.c#L278),
@@ -122,9 +137,10 @@ this investigation: [`launchd.c` calls `jobmgr_init`](https://github.com/darling
 and [`jobmgr_new` kickstarts that bootstrapper through `job_dispatch`](https://github.com/darlinghq/darling/blob/e8de6ebf4d201b94e6a6188a958ce4beccc90399/src/launchd/src/core.c#L6988).
 `job_dispatch` can return before `job_start` if the job awaits an audit UUID,
 is an alias, cannot exec, or is already active. If it reaches `job_start`, that
-function creates an exec `socketpair` and calls `runtime_fork`. The observed
-absence of both therefore narrows the next check to bootstrapper creation and
-those early-return conditions, before changing Boxedwine's kernel emulation.
+function creates an exec `socketpair` and calls `runtime_fork`. The trace has
+not yet established whether launchd called this Darwin/BSD path; instrument the
+Darling syscall/RPC boundary and the `job_dispatch` return conditions before
+changing Boxedwine's Linux-kernel emulation.
 Darwin_Computa's current roadmap likewise identifies the absent
 `job_dispatch` spawn as its multiple-app/GUI frontier
 ([pinned README](https://github.com/andrewnakas/Darwin_Computa/blob/ff9b96934a2577e158a8c6f516534d6425fc8a69/README.md#L95-L100)).

@@ -59,6 +59,13 @@ try {
     }
     Invoke-WslChecked -Arguments @('--distribution', $Distribution, '--exec', 'python3', $patchPath,
         "$ComputaRoot/source/kernel/syscall64.cpp")
+    $argvPatchWindowsPath = Join-Path $PSScriptRoot 'apply-darwin-argv-startup-patch.py'
+    $argvPatchPath = (& wsl.exe --distribution $Distribution --exec wslpath -u $argvPatchWindowsPath 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $argvPatchPath.StartsWith('/')) {
+        throw "Could not map the Darwin_Computa argv startup patch into WSL.`n$argvPatchPath"
+    }
+    Invoke-WslChecked -Arguments @('--distribution', $Distribution, '--exec', 'python3', $argvPatchPath,
+        "$ComputaRoot/source/sdl/main.cpp")
 
     $flags = '-DASMJIT_NO_AARCH64 -DBOXEDWINE_64 -DBOXEDWINE_JIT -DBOXEDWINE_JIT_X64 -DBOXEDWINE_MULTI_THREADED -DBOXEDWINE_MEM_CACHE -DBOXEDWINE_HOST_EXCEPTIONS -DBOXEDWINE_GUEST_X64=1 -DBOXEDWINE_DARWIN=1'
     $makeFlags = 'EXTRA_CPP_FLAGS=' + $flags

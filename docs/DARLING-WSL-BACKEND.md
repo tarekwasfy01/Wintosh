@@ -34,9 +34,11 @@ In `DarwinComputa` mode, `-ComputaRoot` points to the Darwin_Computa checkout in
 
 Additional arguments are encoded in PowerShell as concatenated UTF-8 records
 `byte_length:hex_bytes` before crossing the WSL command-line boundary. The
-Darwin_Computa startup environment transports that ASCII string; a WintOS
+`tools/Build-DarwinComputaWslBackend.ps1` applies the corresponding idempotent
+startup patch to `source/sdl/main.cpp` before building. Darwin_Computa then
+transports that ASCII string in its startup environment; a WintOS
 `LD_PRELOAD` shim decodes it at Darling's `mldr` exec boundary. The optional
-Darwin_Computa source patch in `tools/apply-darwin-output-record-patch.py`
+Darwin_Computa output patch in `tools/apply-darwin-output-record-patch.py`
 changes guest `write(1/2)` logging into records of the form
 `WINTOSH_GUEST_OUTPUT fd=… pid=… len=… hex=…`; the wrapper decoder restores
 the exact bytes, including newlines and non-ASCII UTF-8. This source patch must

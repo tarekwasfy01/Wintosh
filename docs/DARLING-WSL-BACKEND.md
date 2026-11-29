@@ -30,7 +30,27 @@ both upstream self-tests. Install these packages in the distribution first:
 downstream compatibility fix for a packed ELF field in `loader64.cpp`; the
 script reports the compiler failure and does not patch the external checkout.
 
-In `DarwinComputa` mode, `-ComputaRoot` points to the Darwin_Computa checkout inside WSL. The wrapper checks the selected distribution's WSL version and requires **WSL1** by default; WSL2 needs the explicit `-AllowWsl2ForDevelopment` switch. It calls `tools/run-darwin-computa-once.sh`, which invokes `project/linux/Build/Release/boxedwine --darwin-run /usr/bin/darlingserver` with `DSERVER_INIT=<GuestMachO>`. This is the project's direct-init demo path; it bypasses full `launchd` service bootstrap. `DSERVER_INIT` currently forwards only the executable path, not its argv.
+In `DarwinComputa` mode, `-ComputaRoot` points to the Darwin_Computa checkout inside WSL. The wrapper checks the selected distribution's WSL version and requires **WSL1** by default; WSL2 needs the explicit `-AllowWsl2ForDevelopment` switch. It calls `tools/run-darwin-computa-once.sh`, which invokes `project/linux/Build/Release/boxedwine --darwin-run /usr/bin/darlingserver` with `DSERVER_INIT=<GuestMachO>`. This is the project's direct-init demo path; it bypasses full `launchd` service bootstrap.
+
+Additional arguments are encoded in PowerShell as concatenated UTF-8 records
+`byte_length:hex_bytes` before crossing the WSL command-line boundary. The
+Darwin_Computa startup environment transports that ASCII string; a WintOS
+`LD_PRELOAD` shim decodes it at Darling's `mldr` exec boundary. The optional
+Darwin_Computa source patch in `tools/apply-darwin-output-record-patch.py`
+changes guest `write(1/2)` logging into records of the form
+`WINTOSH_GUEST_OUTPUT fd=… pid=… len=… hex=…`; the wrapper decoder restores
+the exact bytes, including newlines and non-ASCII UTF-8. This source patch must
+be applied to the WSL checkout before rebuilding. The clean build must use the
+full Darwin x64 defines; changing defines without cleaning can leave stale
+objects because the Makefile does not track compiler flags. The WintOS build
+script supplies these defines. A clean build passed the x64 and Darwin
+self-tests. The complete PowerShell → WSL1 → Boxedwine → Darling → Mach-O path
+was verified with `/bin/echo` arguments `hello`, `a b`, an empty string, and
+UTF-8 `ü`; output was `hello a b  ü` and guest exit status was 0. The shim
+reserves the decoded string vector before storing short arguments, keeping
+their inline buffers stable through the emulated `execve` call. This proves
+argv and text output for this CLI case only; arbitrary binary streams and
+stderr still need separate validation.
 
 Before launch, the wrapper checks whether the requested system executable is a
 symlink in `darling.zip` or in the staged writable overlay. If so, it copies the resolved Mach-O to the same path
@@ -55,8 +75,9 @@ Darwin_Computa's direct-init mode leaves the `darlingserver` process alive after
 the guest command exits. `tools/run-darwin-computa-once.sh` supervises that
 one-shot path, waits for the guest `mldr` exit record, returns its exit status,
 and force-stops only the Boxedwine process it started. Guest stdout/stderr is
-emitted without the emulator's log prefix, and the PowerShell launcher returns
-the guest's exit code. It also fails early if `mldr` exits before the requested
+emitted without the emulator's log prefix through the structured output-record
+patch described above. The PowerShell launcher returns the guest's exit code.
+It also fails early if `mldr` exits before the requested
 guest starts. This is a bounded one-command lifecycle, not a graceful service
 shutdown, persistent service, or launchd replacement.
 
@@ -78,7 +99,7 @@ substitute. Sources: [Microsoft's WSL component and source status](https://learn
 1. **Complete:** Build Darwin_Computa's x86-64 Linux target inside the deployment WSL1 distribution with `BOXEDWINE_GUEST_X64=1` and `BOXEDWINE_DARWIN=1`; preserve the GPLv2 component boundary.
 2. **Partial:** Stage the Darling rootfs and dependency closure; `mldr` has now run a real Mach-O CLI tool, but the full `launchd`/framework closure is not verified.
 3. Boot normal `launchd` and complete its system-job bootstrap for `launchctl`, `shellspawn` and service processes.
-4. **Partial:** Stage a Windows `.app` directory into the Darling rootfs, discover its executable, and materialize an executable symlink. Validate resource/framework symlinks on real bundles and add argv forwarding.
+4. **Partial:** Stage a Windows `.app` directory into the Darling rootfs, discover its executable, and materialize an executable symlink. CLI argv/text output is verified; validate resource/framework symlinks on real bundles and test binary streams and stderr.
 5. Verify multiple apps, lifecycle and IPC, then Cocoa/AppKit windows and input/output through the SDL/graphics bridge.
 
 Do not label this a full Darling runtime until those gates pass. Exit `20` means WSL is unavailable/access denied; exit `21` means the invocation failed. A successful WSL probe does not prove a Mach-O app runs.
@@ -89,4 +110,4 @@ On 2026-11-25, Ubuntu was converted to and verified as **WSL1**. The Darwin_Comp
 
 The official Darling package zips were present in the local rootfs. In WSL1, the real `/usr/bin/sw_vers` Mach-O loaded through `mldr`, ran under `darlingserver`, and exited with status 0 after printing `ProductName: macOS`, `ProductVersion: 11.7.4`, and `BuildVersion: Darling`. This is the first verified Mach-O command-line program through the Darwin_Computa/Boxedwine/Darling path on WSL1. The direct-init service stays alive after the guest exits; the new WintOS supervisor detects the guest exit, returns its status and force-stops its own Boxedwine process. A graceful shutdown protocol is still missing. Logs also include unsupported shared-memfd behavior, missing `xdg-user-dir`, and Linux syscall 166. This does not demonstrate a GUI app or complete Darling compatibility.
 
-The WSL1 build and supervised `sw_vers` run are now verified. Follow-up commands showed `/usr/bin/uname` returning `Darwin`, `/bin/date` returning a formatted timestamp, and `/usr/bin/id` returning `uid=0 gid=0`. `/usr/bin/defaults` reached argument validation and returned its expected status 1 when invoked without required arguments. `/usr/bin/false` returned guest exit code 1 through the PowerShell launcher, confirming nonzero status forwarding. A Windows `.app`-shaped directory containing the `sw_vers` Mach-O at `Contents/MacOS/WintoshProbe` was staged into a temporary Darling rootfs path and launched successfully, including binary Info.plist executable discovery and a bundle path with spaces; the wrapper removed its temporary copy afterward. This validates path translation and file staging, not real bundle resources or a GUI application. `/usr/bin/whoami` is a symlink to `id` in the Darling package; it returned `uid=0` after the launcher materialized that Mach-O in the writable rootfs overlay. The direct symlink path previously failed with “Exec format error”. Remaining work is to implement graceful Darling service shutdown, materialize or resolve bundle-internal symlinks, complete prefix/bootstrap requirements, support argv, then verify launchd, GUI windows, input/output, and multiple applications. Do not label this a full Darling runtime until those gates pass.
+The WSL1 build and supervised `sw_vers` run were verified on 2026-11-25. On 2026-11-29, a clean rebuild with the complete Darwin x64 defines succeeded; the x64 self-test passed 234/234 and the Darwin self-test passed 12/12. The PowerShell launcher then passed the multi-argument `echo` case above. Earlier failed builds came from an initial build without the required defines and stale objects reused after flags changed; the clean flagged rebuild resolves that state. GUI windows, AppKit, graphics, normal launchd bootstrap, binary stream fidelity, stderr fidelity, and broad application compatibility remain unverified. Do not label this a full macOS runtime.

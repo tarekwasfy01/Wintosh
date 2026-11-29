@@ -74,6 +74,14 @@ in any required layer can prevent an app from starting. WSL1 is useful as a
 research/compatibility comparison, but it does not turn Darwin binaries into
 Windows programs and is not itself a solution for macOS frameworks.
 
+An experimental WSL1 backend now connects the local Darwin_Computa/Boxedwine
+runtime to Darling for one-shot Mach-O command-line execution. It forwards
+UTF-8 arguments and CLI text output; the verified sample uses `/bin/echo` with
+spaces, an empty argument, and non-ASCII text. This does not yet provide
+AppKit/SwiftUI, normal `launchd` startup, or general `.app` compatibility.
+See the [Darling WSL backend notes](docs/DARLING-WSL-BACKEND.md) for build
+steps, evidence, limitations, and the remaining implementation gates.
+
 For the implemented scope and unverified areas, use the [current status](docs/STATUS.md).
 For architecture and subsystem notes, start with the [Windows runtime guide](wintosh-windows/runtime/README.md).
 For the mathematical model and reference material, see the [porting index](docs/porting/README.md).

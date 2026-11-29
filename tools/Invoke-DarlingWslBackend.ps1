@@ -130,9 +130,6 @@ try {
         if ($wslVersion -eq '2' -and $AllowWsl2ForDevelopment) {
             Write-Warning 'Running under WSL2 for development; this does not satisfy the no-virtualization WSL1 target.'
         }
-        if ($DarlingArgument.Count -ne 0) {
-            throw 'Darwin_Computa currently forwards only the executable path; upstream DSERVER_INIT does not yet forward argv.'
-        }
         $helperWindowsPath = Join-Path $PSScriptRoot 'run-darwin-computa-once.sh'
         $helperPath = (& wsl.exe --distribution $Distribution --exec wslpath -u $helperWindowsPath 2>&1 | Out-String).Trim()
         if ($LASTEXITCODE -ne 0 -or -not $helperPath.StartsWith('/')) {
@@ -153,8 +150,20 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "Could not prepare the Darling guest executable path (exit code $LASTEXITCODE)."
         }
+        $encodedGuestArguments = ''
+        foreach ($argument in $DarlingArgument) {
+            if ($null -eq $argument -or $argument.IndexOf([char]0) -ge 0) {
+                throw 'Darling arguments cannot be null or contain NUL bytes.'
+            }
+            $argumentBytes = [Text.Encoding]::UTF8.GetBytes($argument)
+            $argumentHex = [BitConverter]::ToString($argumentBytes).Replace('-', '')
+            $encodedGuestArguments += ([string]$argumentBytes.Length + ':' + $argumentHex)
+        }
+        if ($encodedGuestArguments.Length -gt 16000) {
+            throw 'Encoded Darling arguments exceed the 16000-character safety limit.'
+        }
         $computaArguments = @('--distribution', $Distribution, '--exec', 'bash',
-            $helperPath, $ComputaRoot, $GuestMachO)
+            $helperPath, $ComputaRoot, $GuestMachO, $encodedGuestArguments)
         $computaOutput = & wsl.exe @computaArguments
         $computaStatus = $LASTEXITCODE
         if ($computaStatus -ne 0) {

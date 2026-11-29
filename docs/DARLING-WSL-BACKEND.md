@@ -106,6 +106,32 @@ substitute. Sources: [Microsoft's WSL component and source status](https://learn
 
 Do not label this a full Darling runtime until those gates pass. Exit `20` means WSL is unavailable/access denied; exit `21` means the invocation failed. A successful WSL probe does not prove a Mach-O app runs.
 
+## Launchd bootstrap probe
+
+On 2026-11-29, `/sbin/launchd` was started as the Darling init process for a
+bounded 20-second WSL1 trace. It reached `launchd_runtime_init`/`jobmgr_init`,
+issued Mach RPC and filesystem activity, and remained alive. The trace showed
+no `socketpair` (Linux syscall 53), `clone` (56), `fork` (57), `vfork` (58), or
+`clone3` (435) from the launchd guest process, and no child `launchctl` or
+`shellspawn` process. This confirms that merely implementing more fork/socket
+syscalls is not the current fix: launchd has not reached its spawn path.
+
+The source-level expected path is explicit in the Darling checkout pinned for
+this investigation: [`launchd.c` calls `jobmgr_init`](https://github.com/darlinghq/darling/blob/e8de6ebf4d201b94e6a6188a958ce4beccc90399/src/launchd/src/launchd.c#L278),
+[`core.c` creates `/bin/launchctl bootstrap -S <session>`](https://github.com/darlinghq/darling/blob/e8de6ebf4d201b94e6a6188a958ce4beccc90399/src/launchd/src/core.c#L7117),
+and [`jobmgr_new` kickstarts that bootstrapper through `job_dispatch`](https://github.com/darlinghq/darling/blob/e8de6ebf4d201b94e6a6188a958ce4beccc90399/src/launchd/src/core.c#L6988).
+`job_dispatch` can return before `job_start` if the job awaits an audit UUID,
+is an alias, cannot exec, or is already active. If it reaches `job_start`, that
+function creates an exec `socketpair` and calls `runtime_fork`. The observed
+absence of both therefore narrows the next check to bootstrapper creation and
+those early-return conditions, before changing Boxedwine's kernel emulation.
+Darwin_Computa's current roadmap likewise identifies the absent
+`job_dispatch` spawn as its multiple-app/GUI frontier
+([pinned README](https://github.com/andrewnakas/Darwin_Computa/blob/ff9b96934a2577e158a8c6f516534d6425fc8a69/README.md#L95-L100)).
+The next debugging step is to expose launchd's early-return/`job_start` reason
+for this root bootstrapper and compare it with the release Mach-O's version;
+only after launchd issues a spawn request should syscall behavior be changed.
+
 ## Local build evidence
 
 On 2026-11-25, Ubuntu was converted to and verified as **WSL1**. The Darwin_Computa checkout was copied from the Windows workspace into `/home/tarek/Darwin_Computa` so compilation runs on the WSL Linux filesystem. Its x86-64 Linux target was rebuilt with `BOXEDWINE_GUEST_X64=1` and `BOXEDWINE_DARWIN=1`; `--x64-selftest` passed 234/234 and `--darwin-selftest` passed 12/12. GCC 15 required a one-line packed-field value copy in this disposable WSL checkout; the Windows source checkout was not modified.

@@ -5,6 +5,21 @@ test-count and feature-status statements. As of 2026-11-24, the configured
 Clang build registers 78 CTest cases. The latest focused CoreFoundation set
 passed 4/4; this does not assert that the full suite passed at this revision.
 
+## Launchd bootstrap in WSL1, 2026-12-01
+
+The WSL1 Darwin_Computa build now passes Darling's launchd root job-manager
+setup, registers six root kqueue events, completes the bootstrapper fork, and
+executes `/bin/launchctl bootstrap -S System`. A Darwin_Computa `signalfd`
+compatibility patch changed an empty nonblocking read from EOF to `EAGAIN`,
+matching Linux semantics; the rebuilt runtime crosses the prior signal-event
+stall. Darling RPC tracing shows the launchctl child's check-in and several
+subsequent RPC replies succeeding. A separate bounded run reports a launchd
+`mach_msg_overwrite` `ENOTCONN` followed by an unsupported guest `UD2`, so
+service bootstrap is not yet demonstrated. See
+[`DARLING-WSL-BACKEND.md`](DARLING-WSL-BACKEND.md) for trace IDs and the next
+RPC investigation. No GUI, Cocoa/AppKit app, or full macOS runtime has been
+verified.
+
 ## Darling backend on WSL1, 2026-11-25
 
 Ubuntu was converted to WSL1 and reports version `1`. Darwin_Computa was
@@ -1249,3 +1264,15 @@ Dynamic classic x86_64 images loaded through `dlopen` now retain registered
 lazy-binding sessions until `dlclose`, including image initializers. This
 supersedes the earlier eager-only note for that path. Runtime verification of
 dynamic lazy calls and unload ordering remains open.
+
+## Darwin_Computa credentials on WSL1, 2026-12-02
+
+The WSL1 backend build now seeds Darwin mode's virtual process UID/GID to root
+and makes `getuid`, `geteuid`, `getgid` and `getegid` read the same
+`KProcess` fields used for Unix-socket peer credentials. The build-wrapper
+patch is repeatable and repairs output from its earlier draft. A clean WSL1
+rebuild completed, with x64 self-tests passing 234/234 and Darwin self-tests
+12/12. The bounded launchd probe still reaches `/bin/launchctl bootstrap -S
+System` but produces no service marker before timeout. This does not yet prove
+that the DarlingServer credential check-in now succeeds or that system
+services start; no GUI or Cocoa app has been verified.

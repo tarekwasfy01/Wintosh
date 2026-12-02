@@ -23,6 +23,118 @@ from `darling.zip` or the staged app bundle into the writable Darling rootfs
 overlay so its Mach-O target can be launched by the current direct-init path.
 See [the backend contract and verified limits](../docs/DARLING-WSL-BACKEND.md).
 
+## Darling Mach-O runpath audit
+
+```bash
+python tools/inspect-darling-macho-rpaths.py \
+  /path/to/rootfs-darling/dist/darling.zip
+```
+
+This read-only scanner reports `LC_RPATH` commands that still point into
+Darling's CI build tree. It understands thin and universal Mach-O images and
+does not alter the archive. Review all `@rpath` dependencies before changing
+or removing any runpath.
+
+For a throwaway runtime override, build Darwin_Computa with
+`tools/Build-DarwinComputaWslBackend.ps1`, set
+`WINTOSH_DARWIN_EXTRA_ZIP` to an overlay ZIP path in the WSL environment, then
+run the normal Darling wrapper. Darwin_Computa mounts this ZIP after its
+default layers; the base Darling archive remains unchanged.
+
+The build script also applies an idempotent, opt-in RPC payload logger to
+Darwin_Computa's x64 backend. `BW64_RPCSEND=1` logs call numbers and lengths;
+`BW64_RPCDUMP=1` adds up to the first 64 payload bytes in hex so a stalled
+Darling RPC can be compared byte-for-byte with Darlingserver's generated ABI.
+The extra dump is disabled unless the environment variable is set.
+The build patcher removes a stale experimental call-31 ABI rewrite if an older
+WSL checkout still contains it. No call-31 payload rewriting is enabled: the
+saved tracing run is not sufficient evidence for changing this RPC ABI.
+It also adds the observed Linux x86-64 `umount2` (syscall 166) as a no-op,
+matching the existing no-op `mount` and `unshare` behavior for Darwin_Computa's
+private virtual rootfs view. The build wrapper connects Linux `fork` and
+`vfork` to Darwin_Computa's existing x64 process snapshot implementation and
+fixes script argv so shebang interpreters receive the absolute script path.
+The vfork mapping is an approximation: it uses a private snapshot and does not
+suspend the parent. When the Darwin_Computa checkout includes its rootfs ZIP
+builder, the wrapper also makes that builder stage Darling's declared
+`xdg-user-dir` runtime helper.
+
+`apply-darling-legacy-rpc-ids-patch.py <DarlingServer-source>` patches the
+disposable upstream DarlingServer checkout used by the WSL1 launchd probe. The
+June client RPC table is older than the current server table; the patch maps
+the inserted IDs and changes generated trap replies to echo the restored wire
+ID. This avoids returning current call 41 to a client waiting for legacy call
+38. It also zero-extends the older two-handle `set_thread_handles` payload to
+the newer three-field layout. Keep the patched server build in a temporary
+overlay; this helper does not replace or modify the upstream Darling package
+in the rootfs.
+
+The current launchd probe no longer stalls at the earlier EPOLLET datagram
+edge, returns matching legacy call IDs, and completes call 8 after adapting
+its old payload. The in-place patch now also uses DarlingServer's
+`clone(CLONE_NEWPID | SIGCHLD)` path, allowing Darwin_Computa's PID overlay to
+make launchd appear as PID 1. The probe confirms PID 1 and passes the former
+“not meant to be run directly” guard, then hits an emulator `UD2` at guest RIP
+`0x100029c34` in `launchd_runtime_init`: `kevent_mod` fails while registering
+`EVFILT_MACHPORT` on the demand port set. The finite `RLIMIT_NOFILE` change is
+active, so the next implementation area is Mach-port kqueue registration and
+delivery. The full WSL1 runtime build passed (234/234 x64 and 12/12 Darwin Mach
+self-tests), and `sw_vers` prints macOS 11.7.4 / Darling. No
+`launchctl`/`shellspawn` service child or Cocoa window was observed; see the
+backend report for the tested frontier.
+The Linux `select` adapter translates poll readiness back into all three
+`fd_set`s, counts each ready descriptor once, maps invalid fds to `EBADF`, and
+rounds positive timeouts up to kpoll's millisecond granularity. These changes
+passed a clean WSL1 build; the current launchd probe is a smoke check, not an
+exhaustive syscall conformance test.
+
+To capture a clean baseline of normal `launchd` startup in WSL1, run:
+
+```bash
+bash tools/probe-darling-launchd.sh /home/<user>/Darwin_Computa 90
+```
+
+From Windows PowerShell, the same bounded probe is available through the
+backend wrapper:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\Invoke-DarlingWslBackend.ps1 `
+  -Mode LaunchdProbe -Distribution Ubuntu `
+  -ComputaRoot /home/tarek/Darwin_Computa -ProbeDurationSeconds 90 `
+  -DumpExecArguments
+```
+
+This deliberately omits `DSERVER_INIT` and clears the syscall/RPC tracing
+switches that distorted the earlier launchd timing. It stops only the
+Boxedwine process it started and keeps the full log under `/tmp`, reporting
+`execve`/exit records and any launchd or service markers found. Use the
+untraced baseline first. `-DumpExecArguments` enables only the existing
+`BW64_EXECDUMP` argv logging on process starts, without enabling syscall/RPC
+tracing.
+For a timing-sensitive syscall diagnostic, add `-TraceSyscalls` to the
+PowerShell launchd probe. Compare that log with the untraced run because
+syscall logging can alter launch timing.
+For syscall return values from one guest process, add
+`-TraceSyscallResults -TracePid <guest-pid>`; for example, the observed
+launchd PID in one run was `40`. The PID can differ between runs. This
+diagnostic narrows result logging to readiness and wait syscalls, but still
+changes timing; use it after saving an untraced baseline.
+To log Darwin RPC call numbers and payload lengths, add `-TraceDarwinRpc`.
+This uses Darwin_Computa's `BW64_RPCSEND` instrumentation and is useful when
+the Linux syscall trace reaches idle but launchd does not spawn a child. It
+does not include payload bytes, unlike the more intrusive `BW64_RPCDUMP`.
+For a one-off payload sample, add `-DumpDarwinRpc`; it dumps up to 64 bytes
+per RPC and changes timing more significantly.
+Add `-EnableLaunchdDebug` to mount a temporary overlay with launchd's own
+`.launchd_log_debug` switch; inspect `/private/var/log/launchd-debug.root.log`
+in the Boxedwine writable rootfs afterward for job-dispatch return reasons.
+The 2026-11-29 probe confirmed the overlay is mounted but did not produce that
+file. Darling only opens auxiliary launchd logs after PID 1 marks `/var/log`
+available, which normally follows filesystem/mount setup. Because the
+`launchctl` bootstrap child is itself missing, an absent log is expected until
+that state transition occurs; use the probe's console/RPC records to inspect
+the earlier failure.
+
 ## Mathematical capability report
 
 `python tools/porting_matrix.py` composes Boolean transformation bounds for
@@ -116,3 +228,29 @@ See
 The scripts and this documentation are original Wintosh tooling. Upstream
 Darling, WSL, and other referenced projects retain their original licenses;
 see the repository license inventory before distributing derived artifacts.
+
+The WSL1 Darling launchd investigation maps the packaged `UD2` to a failed
+Mach-port `kevent_mod` during `launchd_runtime_init`. A clean detached Darling
+worktree at the pinned source commit now builds `system_kernel` successfully
+with the official `darling-libkqueue` implementation. Its universal Mach-O
+contains i386 and x86_64 slices, with strong `kqueue_impl` and `kevent_impl`
+exports in each. A disposable paired DarlingServer/libSystem overlay loads in
+WSL1, but launchd remains blocked in an early Mach-port RPC and no kqchan
+operation has yet been confirmed. `apply-darling-kqueue-entry-trace.py` adds
+temporary markers in an isolated source tree for the next probe. No packaged
+rootfs was changed. The marked rebuild succeeded, but its probe stalled before
+either marker appeared, so the exact loaded libSystem path still needs a loader
+trace. The follow-up `--trace-dyld` probe now confirms that dyld maps
+`/usr/libexec/darling/usr/lib/system/libsystem_kernel.dylib` from the corrected
+overlay path; the stall is before `kqueue_impl`. See
+`docs/DARLING-WSL-BACKEND.md` for the trace and next integration gate.
+
+`apply-darwin-process-credentials-patch.py <Darwin_Computa-root>` aligns
+Darwin mode's startup UID/GID with the process fields used to generate Unix
+socket peer credentials. It also makes `getuid`, `geteuid`, `getgid` and
+`getegid` report those stored fields instead of synthesizing root. The build
+wrapper applies it before compilation. This addresses a source-level
+credential inconsistency. A clean WSL1 rebuild passed (234/234 x64 and 12/12
+Darwin self-tests); the bounded launchd probe reached `launchctl bootstrap`
+but emitted no service marker before timeout, so DarlingServer check-in is
+still unverified.
